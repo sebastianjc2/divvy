@@ -78,3 +78,19 @@ test('settle results actually settle everyone (random fuzz)', () => {
     assert.ok(txs.length <= Math.max(0, nonzero - 1));
   }
 });
+
+test('cleanExpense / cleanTrip neutralise malformed or malicious documents', async () => {
+  const { cleanExpense, cleanTrip, formatMoney } = await import('../js/ledger.js');
+  assert.equal(cleanExpense({ id: 'x', paidBy: 'a', currency: 'USD', split: { a: 'lots' } }), null);
+  assert.equal(cleanExpense({ id: 'x', paidBy: '<img>', currency: 'USD', split: { a: 5 } }), null);
+  assert.equal(cleanExpense({ id: 'x', paidBy: 'a', currency: '<b>', split: { a: 5 } }), null);
+  const e = cleanExpense({ id: 'x', paidBy: 'a', currency: 'USD', rate: 'abc', amount: 1e30, split: { a: 5, '<x>': 9, b: NaN }, date: '<script>' });
+  assert.deepEqual(e.split, { a: 5 });
+  assert.equal(e.date, '');
+  assert.ok(e.amount <= 1e12);
+  const t = cleanTrip({ name: 42, baseCurrency: '<svg onload=1>', members: [{ id: 'a', name: { evil: 1 } }, 'junk', { id: 'a', name: 'dup' }] });
+  assert.equal(t.baseCurrency, 'USD');
+  assert.equal(t.members.length, 1);
+  assert.equal(t.members[0].name, 'Unnamed');
+  assert.ok(!formatMoney(100, '<b>').includes('<'));
+});

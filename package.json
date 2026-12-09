@@ -1,1 +1,12 @@
-{"type":"module"}
+{
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.mjs",
+    "test:rules": "firebase emulators:exec --only firestore --project divvy-rules-test 'node --test tests/rules/*.mjs'"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0",
+    "firebase-tools": "^15.38.1"
+  }
+}

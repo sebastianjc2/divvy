@@ -1,7 +1,7 @@
 import { createStore } from './store.js';
 import {
   computeSplit, computeBalances, settle, expenseInBase, conversionFactor,
-  formatMoney, toMinor, minorToInput, currencyDigits, randomId,
+  formatMoney, toMinor, minorToInput, currencyDigits, randomId, cleanTrip, cleanExpense,
 } from './ledger.js';
 import { rateFor } from './rates.js';
 
@@ -238,7 +238,8 @@ function openTrip(id) {
   };
   state.unsubs.push(state.store.watchTrip(id, (trip, meta) => {
     if (!trip && meta.fromCache) return; // wait for the server
-    state.trip = trip;
+    state.trip = cleanTrip(trip);
+    trip = state.trip;
     state.meta = meta;
     if (trip) {
       recent.remember(id, trip.name);
@@ -247,7 +248,7 @@ function openTrip(id) {
     renderTrip();
   }, onError));
   state.unsubs.push(state.store.watchExpenses(id, list => {
-    state.expenses = list;
+    state.expenses = list.map(cleanExpense).filter(Boolean);
     renderTrip();
   }, onError));
 }

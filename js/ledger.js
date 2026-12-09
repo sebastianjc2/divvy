@@ -25,7 +25,8 @@ export function formatMoney(minor, cur, opts = {}) {
     return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur, ...opts })
       .format(toMajor(minor, cur));
   } catch {
-    return `${toMajor(minor, cur).toFixed(currencyDigits(cur))} ${cur}`;
+    const code = /^[A-Z]{3}$/.test(cur) ? ` ${cur}` : ''; // never echo junk into HTML
+    return `${toMajor(minor, cur).toFixed(currencyDigits(cur))}${code}`;
   }
 }
 
@@ -262,4 +263,65 @@ export function randomId(len = 20) {
   const abc = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   return Array.from(bytes, b => abc[b % abc.length]).join('');
+}
+
+// ---------------------------------------------------------------------------
+// Input hardening. Anyone with a trip link can write to it, so never trust the
+// shape of what comes back from the database: drop or coerce anything odd so a
+// malformed document can't break the math or the page.
+
+const CUR_RE = /^[A-Z]{3}$/;
+const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const MAX_MINOR = 1e12;
+const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+const safeInt = v => (Number.isFinite(v) ? Math.max(0, Math.min(MAX_MINOR, Math.round(v))) : 0);
+
+export function cleanTrip(t) {
+  if (!t || typeof t !== 'object') return null;
+  const seen = new Set();
+  const members = (Array.isArray(t.members) ? t.members : [])
+    .filter(m => m && typeof m === 'object' && typeof m.id === 'string' && ID_RE.test(m.id) && !seen.has(m.id) && seen.add(m.id))
+    .slice(0, 60)
+    .map(m => ({ id: m.id, name: str(m.name, 30).trim() || 'Unnamed', pay: str(m.pay, 60) }));
+  return {
+    ...t,
+    name: str(t.name, 80) || 'Untitled trip',
+    baseCurrency: CUR_RE.test(t.baseCurrency) ? t.baseCurrency : 'USD',
+    members,
+  };
+}
+
+export function cleanExpense(e) {
+  if (!e || typeof e !== 'object' || typeof e.id !== 'string') return null;
+  if (typeof e.paidBy !== 'string' || !ID_RE.test(e.paidBy)) return null;
+  if (!e.split || typeof e.split !== 'object' || Array.isArray(e.split)) return null;
+  const split = {};
+  for (const [id, v] of Object.entries(e.split).slice(0, 60)) {
+    if (ID_RE.test(id) && Number.isFinite(v) && v > 0) split[id] = safeInt(v);
+  }
+  if (!Object.keys(split).length) return null;
+  const currency = CUR_RE.test(e.currency) ? e.currency : null;
+  if (!currency) return null;
+  const rate = Number(e.rate);
+  const custom = {};
+  if (e.custom && typeof e.custom === 'object') {
+    for (const [id, v] of Object.entries(e.custom).slice(0, 60)) if (ID_RE.test(id) && Number.isFinite(v) && v >= 0) custom[id] = v;
+  }
+  return {
+    id: e.id,
+    type: e.type === 'payment' ? 'payment' : 'expense',
+    description: str(e.description, 120) || 'Expense',
+    amount: safeInt(e.amount) || Object.values(split).reduce((a, b) => a + b, 0),
+    currency,
+    rate: Number.isFinite(rate) && rate > 0 && rate < 1e9 ? rate : (currency ? 0 : 1),
+    paidBy: e.paidBy,
+    date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : '',
+    participants: Array.isArray(e.participants) ? e.participants.filter(id => typeof id === 'string' && ID_RE.test(id)).slice(0, 60) : Object.keys(split),
+    splitMode: ['amount', 'percent', 'shares'].includes(e.splitMode) ? e.splitMode : 'amount',
+    custom,
+    split,
+    createdAt: Number.isFinite(e.createdAt) ? e.createdAt : 0,
+    createdBy: typeof e.createdBy === 'string' ? e.createdBy : null,
+    updatedAt: Number.isFinite(e.updatedAt) ? e.updatedAt : 0,
+  };
 }

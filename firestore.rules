@@ -2,39 +2,63 @@ rules_version = '2';
 
 // Divvy security model: there are no accounts. A trip's random 20-character
 // ID in the share link is the "password" — anyone with the link can view and
-// edit that trip, nobody can list or discover other trips.
+// edit that trip, nobody can list, discover, or delete trips.
+//
+// The rules below also enforce the exact shape and size of every document so
+// the database can't be used to store arbitrary junk, and the app re-validates
+// everything it reads (see cleanTrip / cleanExpense in js/ledger.js).
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function isStr(v, max) { return v is string && v.size() <= max; }
+    function isId(v) { return v is string && v.matches('^[A-Za-z0-9_-]{1,40}$'); }
+    function isCur(v) { return v is string && v.matches('^[A-Z]{3}$'); }
+    function isTime(v) { return v is int && v > 0 && v < 100000000000000; }
+
+    function validTrip(d) {
+      return d.keys().hasAll(['name', 'baseCurrency', 'members', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'baseCurrency', 'members', 'createdAt', 'updatedAt'])
+        && isStr(d.name, 80) && d.name.size() > 0
+        && isCur(d.baseCurrency)
+        && d.members is list && d.members.size() <= 60
+        && isTime(d.createdAt) && isTime(d.updatedAt);
+    }
+
+    function validExpense(d) {
+      return d.keys().hasAll(['type', 'description', 'amount', 'currency', 'rate', 'paidBy', 'split'])
+        && d.keys().hasOnly(['type', 'description', 'amount', 'currency', 'rate', 'paidBy', 'date',
+                             'participants', 'splitMode', 'custom', 'split', 'createdAt', 'createdBy', 'updatedAt'])
+        && d.type in ['expense', 'payment']
+        && isStr(d.description, 120)
+        && d.amount is int && d.amount > 0 && d.amount < 1000000000000
+        && isCur(d.currency)
+        && d.rate is number && d.rate > 0 && d.rate < 1000000000
+        && isId(d.paidBy)
+        && d.split is map && d.split.size() > 0 && d.split.size() <= 60
+        && (!('date' in d) || isStr(d.date, 10))
+        && (!('participants' in d) || (d.participants is list && d.participants.size() <= 60))
+        && (!('splitMode' in d) || d.splitMode in ['amount', 'percent', 'shares'])
+        && (!('custom' in d) || (d.custom is map && d.custom.size() <= 60))
+        && (!('createdAt' in d) || isTime(d.createdAt))
+        && (!('updatedAt' in d) || isTime(d.updatedAt))
+        && (!('createdBy' in d) || d.createdBy == null || isId(d.createdBy));
+    }
 
     match /trips/{tripId} {
       allow get: if true;
       allow list: if false;           // can't enumerate trips
-      allow delete: if false;
-      allow create, update: if tripId.size() >= 16
-        && request.resource.data.keys().hasOnly(['name', 'baseCurrency', 'members', 'createdAt', 'updatedAt'])
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.name.size() <= 80
-        && request.resource.data.baseCurrency is string
-        && request.resource.data.baseCurrency.size() == 3
-        && request.resource.data.members is list
-        && request.resource.data.members.size() <= 60;
+      allow delete: if false;         // nobody can wipe a trip
+      allow create: if tripId.matches('^[A-Za-z0-9]{20}$') && validTrip(request.resource.data);
+      allow update: if validTrip(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
 
       match /expenses/{expenseId} {
         // Listing is scoped to this trip, so it still requires knowing the trip ID.
         allow read: if true;
         allow delete: if exists(/databases/$(database)/documents/trips/$(tripId));
-        allow create, update: if exists(/databases/$(database)/documents/trips/$(tripId))
-          && request.resource.data.type in ['expense', 'payment']
-          && request.resource.data.description is string
-          && request.resource.data.description.size() <= 120
-          && request.resource.data.amount is int
-          && request.resource.data.amount > 0
-          && request.resource.data.currency is string
-          && request.resource.data.currency.size() == 3
-          && request.resource.data.paidBy is string
-          && request.resource.data.split is map
-          && request.resource.data.split.size() <= 60;
+        allow create, update: if expenseId.matches('^[A-Za-z0-9]{16}$')
+          && exists(/databases/$(database)/documents/trips/$(tripId))
+          && validExpense(request.resource.data);
       }
     }
   }
